@@ -24,3 +24,9 @@ test("nearest requires lat and lng", async () => {
 test("unknown route returns 404", async () => {
   assert.equal((await get("/nope")).status, 404);
 });
+
+test("fleet utilisation (FT-530)", async () => {
+  const res = await get("/api/vehicles/utilisation");
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body, { total: 3, onTrip: 1, available: 2, utilisationPct: 33 });
+});

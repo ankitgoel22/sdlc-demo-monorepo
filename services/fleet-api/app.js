@@ -1,4 +1,4 @@
-// fleet-api — tracks trucks and finds the nearest available one. Depends on @ft/geo-utils.
+// fleet-api — tracks trucks, fleet utilisation and the nearest available truck. Depends on @ft/geo-utils.
 const { haversineKm } = require("@ft/geo-utils");
 
 const VERSION = process.env.APP_VERSION || "dev";
@@ -13,6 +13,11 @@ const routes = [
   [/^\/health\/ready$/, () => ({ status: 200, body: { status: "ok" } })],
   [/^\/api\/version$/, () => ({ status: 200, body: { service: "fleet-api", version: VERSION } })],
   [/^\/api\/vehicles$/, () => ({ status: 200, body: { vehicles } })],
+  [/^\/api\/vehicles\/utilisation$/, () => {
+    const onTrip = vehicles.filter((v) => v.status === "ON_TRIP").length;
+    return { status: 200, body: { total: vehicles.length, onTrip, available: vehicles.length - onTrip,
+      utilisationPct: Math.round((onTrip / vehicles.length) * 100) } };
+  }],
   [/^\/api\/vehicles\/nearest$/, (_m, query) => {
     const lat = Number(query.get("lat"));
     const lng = Number(query.get("lng"));
