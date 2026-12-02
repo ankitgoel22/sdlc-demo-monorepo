@@ -1,5 +1,5 @@
 // shipment-api — tracks shipments and their ETA. Depends on @ft/geo-utils.
-const { haversineKm, etaHours } = require("@ft/geo-utils");
+const { roadDistanceKm, etaHours } = require("@ft/geo-utils");
 
 const VERSION = process.env.APP_VERSION || "dev";
 
@@ -19,7 +19,7 @@ const routes = [
   [/^\/api\/shipments\/([^/]+)\/eta$/, ([id]) => {
     const s = shipments.find((x) => x.id === id);
     if (!s) return { status: 404, body: { error: `shipment ${id} not found` } };
-    const remainingKm = haversineKm(s.position, s.destinationPos);
+    const remainingKm = roadDistanceKm(s.position, s.destinationPos);
     return { status: 200, body: { id, remainingKm, etaHours: etaHours(remainingKm) } };
   }],
 ];
