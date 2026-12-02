@@ -1,0 +1,8 @@
+# Who owns what in the monorepo. Owners are auto-requested as reviewers on PRs
+# touching their paths. In a real org these would be teams, e.g. @freight-org/fleet-team.
+*                         @ankitgoel22
+/services/shipment-api/   @ankitgoel22
+/services/fleet-api/      @ankitgoel22
+/libs/                    @ankitgoel22
+/deploy/                  @ankitgoel22
+/.github/                 @ankitgoel22
