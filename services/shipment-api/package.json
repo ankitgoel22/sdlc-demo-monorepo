@@ -1,0 +1,15 @@
+{
+  "name": "shipment-api",
+  "version": "1.0.0",
+  "private": true,
+  "main": "server.js",
+  "dependencies": {
+    "@ft/geo-utils": "*"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "lint": "eslint .",
+    "test": "node --test --experimental-test-coverage --test-coverage-lines=80",
+    "e2e": "node --test e2e.spec.js"
+  }
+}
