@@ -1,0 +1,84 @@
+# Shared Argo Rollouts canary template used by EVERY service in the monorepo.
+# SERVICE and IMAGE are substituted by .github/workflows/deploy.yml.
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: SERVICE
+spec:
+  replicas: 5
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels: { app: SERVICE }
+  template:
+    metadata:
+      labels: { app: SERVICE }
+    spec:
+      containers:
+        - name: app
+          image: IMAGE
+          imagePullPolicy: IfNotPresent
+          ports: [{ containerPort: 8080 }]
+          readinessProbe:
+            httpGet: { path: /health/ready, port: 8080 }
+            periodSeconds: 2
+          resources:
+            requests: { cpu: 25m, memory: 32Mi }
+  strategy:
+    canary:
+      stableService: SERVICE-stable
+      canaryService: SERVICE-canary
+      steps:
+        - setWeight: 20
+        - analysis:
+            templates: [{ templateName: SERVICE-canary-check }]
+        - pause: { duration: 15s }
+        - setWeight: 60
+        - pause: { duration: 15s }
+        - setWeight: 100
+---
+apiVersion: v1
+kind: Service
+metadata: { name: SERVICE-stable }
+spec:
+  selector: { app: SERVICE }
+  ports: [{ port: 80, targetPort: 8080 }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: SERVICE-canary }
+spec:
+  selector: { app: SERVICE }
+  ports: [{ port: 80, targetPort: 8080 }]
+---
+# 40 requests to the canary pods; fail if >1 error or >4 slower than 300 ms.
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: SERVICE-canary-check
+spec:
+  metrics:
+    - name: error-rate-and-latency
+      count: 1
+      failureLimit: 0
+      provider:
+        job:
+          spec:
+            backoffLimit: 0
+            template:
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: check
+                    image: curlimages/curl:8.10.1
+                    command: ["sh", "-c"]
+                    args:
+                      - |
+                        errors=0; slow=0
+                        for i in $(seq 1 40); do
+                          out=$(curl -s -o /dev/null -m 5 -w '%{http_code} %{time_total}' http://SERVICE-canary/api/version)
+                          code=${out% *}; t=${out#* }
+                          [ "$code" != "200" ] && errors=$((errors+1))
+                          awk "BEGIN{exit !($t > 0.3)}" && slow=$((slow+1))
+                        done
+                        echo "canary result: errors=$errors/40 slow(>300ms)=$slow/40"
+                        [ "$errors" -le 1 ] && [ "$slow" -le 4 ]
