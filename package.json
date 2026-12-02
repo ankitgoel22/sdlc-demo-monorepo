@@ -1,0 +1,19 @@
+{
+  "name": "ft-platform-monorepo",
+  "private": true,
+  "description": "Monorepo demo: 2 services + 1 shared library, Nx affected builds, per-service canary deploys",
+  "workspaces": [
+    "libs/*",
+    "services/*"
+  ],
+  "scripts": {
+    "affected": "nx show projects --affected",
+    "graph": "nx graph",
+    "test:all": "nx run-many -t lint test",
+    "test:affected": "nx affected -t lint test"
+  },
+  "devDependencies": {
+    "eslint": "^9.39.5",
+    "nx": "^24.1.0"
+  }
+}
