@@ -1,5 +1,5 @@
 // fleet-api — tracks trucks, fleet utilisation and the nearest available truck. Depends on @ft/geo-utils.
-const { haversineKm } = require("@ft/geo-utils");
+const { roadDistanceKm } = require("@ft/geo-utils");
 
 const VERSION = process.env.APP_VERSION || "dev";
 
@@ -26,7 +26,7 @@ const routes = [
     }
     const ranked = vehicles
       .filter((v) => v.status === "AVAILABLE")
-      .map((v) => ({ id: v.id, reg: v.reg, distanceKm: haversineKm({ lat, lng }, v.position) }))
+      .map((v) => ({ id: v.id, reg: v.reg, distanceKm: roadDistanceKm({ lat, lng }, v.position) }))
       .sort((a, b) => a.distanceKm - b.distanceKm);
     return { status: 200, body: ranked[0] };
   }],
