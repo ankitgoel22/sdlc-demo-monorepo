@@ -1,0 +1,101 @@
+# Reusable canary deploy for ANY service in the monorepo.
+# Spins up an ephemeral kind cluster standing in for the environment, runs the
+# service's current stable version, then canaries the new one with Argo Rollouts.
+name: Deploy
+
+on:
+  workflow_call:
+    inputs:
+      service:     { required: true, type: string }
+      environment: { required: true, type: string }
+      verify:      { required: true, type: string }   # e2e | smoke
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  deploy:
+    name: Canary ${{ inputs.service }} → ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 20
+    env:
+      SVC: ${{ inputs.service }}
+      ENVIRONMENT: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve image names
+        run: |
+          REPO="ghcr.io/${GITHUB_REPOSITORY,,}/$SVC"
+          echo "NEW=$REPO:${GITHUB_SHA::12}" >> "$GITHUB_ENV"
+          echo "STABLE=$REPO:$ENVIRONMENT-stable" >> "$GITHUB_ENV"
+          echo "TAG=${GITHUB_SHA::12}" >> "$GITHUB_ENV"
+
+      - uses: helm/kind-action@v1
+        with: { cluster_name: "${{ inputs.environment }}" }
+
+      - name: Install Argo Rollouts
+        run: |
+          V=v1.7.2
+          kubectl create namespace argo-rollouts
+          kubectl apply -n argo-rollouts -f https://github.com/argoproj/argo-rollouts/releases/download/$V/install.yaml
+          curl -sSL -o /usr/local/bin/kubectl-argo-rollouts https://github.com/argoproj/argo-rollouts/releases/download/$V/kubectl-argo-rollouts-linux-amd64
+          chmod +x /usr/local/bin/kubectl-argo-rollouts
+          kubectl -n argo-rollouts rollout status deploy/argo-rollouts --timeout=180s
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull images
+        run: |
+          docker pull "$NEW" && kind load docker-image "$NEW" --name "$ENVIRONMENT"
+          if docker pull "$STABLE" 2>/dev/null; then
+            kind load docker-image "$STABLE" --name "$ENVIRONMENT"; echo "BASELINE=$STABLE" >> "$GITHUB_ENV"
+          else
+            echo "No stable $SVC in $ENVIRONMENT yet - first deploy goes straight to 100%."; echo "BASELINE=" >> "$GITHUB_ENV"
+          fi
+
+      - name: Start from current stable
+        run: |
+          sed -e "s#IMAGE#${BASELINE:-$NEW}#g" -e "s#SERVICE#$SVC#g" deploy/rollout.template.yaml | kubectl apply -f -
+          kubectl argo rollouts status "$SVC" --timeout 180s
+
+      - name: Canary rollout
+        if: env.BASELINE != ''
+        run: |
+          kubectl argo rollouts set image "$SVC" app="$NEW"
+          set +e; kubectl argo rollouts status "$SVC" --timeout 300s; rc=$?; set -e
+          for j in $(kubectl get jobs -o name); do kubectl logs "$j" || true; done
+          kubectl argo rollouts get rollout "$SVC" --no-color || true
+          if [ $rc -ne 0 ]; then
+            echo "::error::Canary for $SVC failed - Argo rolled back to stable."
+            echo "## 🚨 $SVC → $ENVIRONMENT: canary aborted, stable kept" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+      - name: Verify (${{ inputs.verify }})
+        run: |
+          kubectl port-forward "svc/$SVC-stable" 8080:80 >/dev/null 2>&1 & sleep 3
+          served=$(curl -s localhost:8080/api/version); echo "Now serving: $served"
+          echo "$served" | grep -q "$TAG" || { echo "::error::wrong version"; exit 1; }
+          if [ "${{ inputs.verify }}" = "e2e" ]; then
+            BASE_URL=http://localhost:8080 node --test "services/$SVC/e2e.spec.js"
+          else
+            curl -sf localhost:8080/health/ready && echo "smoke OK"
+          fi
+
+      - name: Mark as stable
+        run: docker buildx imagetools create -t "$STABLE" "$NEW"
+
+      - name: Summary
+        run: |
+          {
+            echo "## ✅ \`$SVC\` → $ENVIRONMENT: \`$TAG\` is live"
+            echo "- Previous stable: \`${BASELINE:-none (first deploy)}\`"
+            echo "- Verification: ${{ inputs.verify }} passed"
+          } >> "$GITHUB_STEP_SUMMARY"

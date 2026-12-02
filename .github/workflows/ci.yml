@@ -1,0 +1,74 @@
+# CI for the monorepo — only what a PR actually affects gets linted, tested and built.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  NX_NO_CLOUD: "true"
+  NX_DAEMON: "false"
+
+jobs:
+  affected:
+    name: Affected lint + test
+    runs-on: ubuntu-latest
+    outputs:
+      services: ${{ steps.plan.outputs.services }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }          # Nx needs history to diff against main
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+
+      - name: Work out what this PR affects
+        id: plan
+        run: |
+          BASE=origin/${{ github.base_ref }}
+          node tools/affected.js "$BASE" HEAD >> "$GITHUB_STEP_SUMMARY"
+          echo "services=$(node tools/affected.js "$BASE" HEAD --services)" >> "$GITHUB_OUTPUT"
+
+      - name: Lint + test affected projects only
+        run: npx nx affected -t lint test --base=origin/${{ github.base_ref }} --head=HEAD --output-style=static
+
+  build:
+    name: Build + E2E (${{ matrix.service }})
+    needs: affected
+    if: needs.affected.outputs.services != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.affected.outputs.services) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Build image (context = repo root, so shared libs are included)
+        run: docker build -f services/${{ matrix.service }}/Dockerfile --build-arg APP_VERSION=pr-${{ github.event.pull_request.number }} -t ${{ matrix.service }}:pr .
+      - name: Run container + E2E
+        run: |
+          docker run -d -p 8080:8080 ${{ matrix.service }}:pr
+          for i in $(seq 1 20); do curl -sf localhost:8080/health/ready && break; sleep 1; done
+          BASE_URL=http://localhost:8080 node --test services/${{ matrix.service }}/e2e.spec.js
+
+  # Single, stable status check for branch protection. Matrix job names change with
+  # the affected set (and skipped jobs never report), so we gate on this instead.
+  ci-passed:
+    name: CI passed
+    needs: [affected, build]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "affected=${{ needs.affected.result }} build=${{ needs.build.result }}"
+          [ "${{ needs.affected.result }}" = "success" ] || exit 1
+          [[ "${{ needs.build.result }}" =~ ^(success|skipped)$ ]] || exit 1

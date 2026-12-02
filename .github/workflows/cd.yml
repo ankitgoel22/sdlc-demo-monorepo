@@ -1,0 +1,119 @@
+# CD for the monorepo — on merge to main, build and deploy ONLY the affected services.
+# Each affected service gets its own image, canary rollout and release tag.
+name: CD
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:          # manual run = deploy everything
+
+concurrency:
+  group: cd-main
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  NX_NO_CLOUD: "true"
+  NX_DAEMON: "false"
+
+jobs:
+  plan:
+    name: Plan (affected services)
+    runs-on: ubuntu-latest
+    outputs:
+      services: ${{ steps.plan.outputs.services }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - id: plan
+        run: |
+          BASE="${{ github.event.before }}"
+          # First push or manual run: no previous commit to diff against -> deploy all
+          if [ "${{ github.event_name }}" != "push" ] || [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then BASE=ALL; fi
+          node tools/affected.js "$BASE" HEAD >> "$GITHUB_STEP_SUMMARY"
+          echo "services=$(node tools/affected.js "$BASE" HEAD --services)" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build & push (${{ matrix.service }})
+    needs: plan
+    if: needs.plan.outputs.services != '[]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        service: ${{ fromJSON(needs.plan.outputs.services) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - name: Test this service and the libs it depends on
+        run: npx nx run ${{ matrix.service }}:test --output-style=static
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build & push image (one image per service, tag = commit SHA)
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}/${{ matrix.service }}:${GITHUB_SHA::12}"
+          docker build -f services/${{ matrix.service }}/Dockerfile --build-arg APP_VERSION=${GITHUB_SHA::12} -t "$IMAGE" .
+          docker push "$IMAGE"
+
+  staging:
+    name: Staging (${{ matrix.service }})
+    needs: [plan, build]
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.plan.outputs.services) }}
+    uses: ./.github/workflows/deploy.yml
+    with:
+      service: ${{ matrix.service }}
+      environment: staging
+      verify: e2e
+
+  production:
+    name: Production (${{ matrix.service }})
+    needs: [plan, staging]
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.plan.outputs.services) }}
+    uses: ./.github/workflows/deploy.yml
+    with:
+      service: ${{ matrix.service }}
+      environment: production
+      verify: smoke
+
+  release:
+    name: Release (${{ matrix.service }})
+    needs: [plan, production]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    strategy:
+      matrix:
+        service: ${{ fromJSON(needs.plan.outputs.services) }}
+    steps:
+      - name: Per-service release tag, e.g. fleet-api@v1.0.7
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ matrix.service }}@v1.0.${{ github.run_number }}"
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "$TAG (${GITHUB_SHA::12})" \
+            --notes "Released **${{ matrix.service }}** from commit ${GITHUB_SHA::12}. Changes: ${{ github.event.compare || 'initial release' }}"
